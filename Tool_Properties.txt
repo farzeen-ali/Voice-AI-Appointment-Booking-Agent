@@ -1,0 +1,35 @@
+Properties:
+Property 1 — action
+
+Name: action
+Type: string
+Required toggle: ON
+Description: Use check_availability first to check slots; use book_appointment only after caller confirms name, date, time, and purpose.
+
+Enum values (+ Add enum values): 
+check_availability
+book_appointment
+
+Property 2 — full_name:
+Name: full_name
+Type: string
+Required toggle: OFF
+Description: Caller's full name
+
+Property 3 — purpose:
+Name: purpose
+Type: string
+Required toggle: OFF
+Description: Purpose of appointment, e.g. career counselling or course information
+
+Property 4 — requested_datetime_iso:
+Name: requested_datetime_iso
+Type: string
+Required toggle: ON
+Description: Requested start time in ISO 8601 format with +05:00 timezone, e.g. 2026-12-14T17:00:00+05:00
+
+Property 5 — duration_minutes:
+Name: duration_minutes
+Type: number
+Required toggle: OFF
+Description: Appointment duration in minutes, default 30
