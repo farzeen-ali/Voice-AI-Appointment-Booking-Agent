@@ -1,0 +1,243 @@
+{
+  "name": "Sara - Farzeen Ali Appointment Checker & Booker",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "farzeen-calendar",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "11111111-1111-4111-8111-111111111101",
+      "name": "ElevenLabs Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300],
+      "webhookId": "farzeen-calendar-webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json.body ?? $input.first().json;\nconst action = (raw.action || 'check_availability').trim();\nconst fullName = (raw.full_name || 'Guest').trim();\nconst purpose = (raw.purpose || 'Career Counselling / Course Info').trim();\nconst durationMinutes = Number(raw.duration_minutes) || 30;\nconst tzOffset = '+05:00';\n\nlet requestedStart = raw.requested_datetime_iso ? new Date(raw.requested_datetime_iso) : new Date(Date.now() + 24 * 60 * 60 * 1000);\nif (Number.isNaN(requestedStart.getTime())) {\n  requestedStart = new Date(Date.now() + 24 * 60 * 60 * 1000);\n}\n\nconst requestedEnd = new Date(requestedStart.getTime() + durationMinutes * 60000);\n\n// Search window: from start of requested day through 3 days ahead so same-day and next-day slots can be found\nconst toKarachiDateParts = (dateObj) => {\n  const formatter = new Intl.DateTimeFormat('en-CA', {\n    timeZone: 'Asia/Karachi',\n    year: 'numeric',\n    month: '2-digit',\n    day: '2-digit'\n  });\n  return formatter.format(dateObj); // YYYY-MM-DD\n};\n\nconst reqDateStr = toKarachiDateParts(requestedStart);\nconst windowStart = new Date(`${reqDateStr}T00:00:00${tzOffset}`);\nconst windowEnd = new Date(windowStart.getTime() + 3 * 24 * 60 * 60 * 1000);\n\nreturn [{\n  json: {\n    action,\n    full_name: fullName,\n    purpose,\n    duration_minutes: durationMinutes,\n    requested_start_iso: requestedStart.toISOString(),\n    requested_end_iso: requestedEnd.toISOString(),\n    requested_date_karachi: reqDateStr,\n    window_start_iso: windowStart.toISOString(),\n    window_end_iso: windowEnd.toISOString(),\n    tz_offset: tzOffset\n  }\n}];"
+      },
+      "id": "11111111-1111-4111-8111-111111111102",
+      "name": "Normalize Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "calendar": {
+          "__rl": true,
+          "value": "primary",
+          "mode": "list"
+        },
+        "returnAll": true,
+        "options": {
+          "timeMin": "={{ $json.window_start_iso }}",
+          "timeMax": "={{ $json.window_end_iso }}",
+          "singleEvents": true,
+          "orderBy": "startTime"
+        }
+      },
+      "id": "11111111-1111-4111-8111-111111111103",
+      "name": "Get Busy Events",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.3,
+      "position": [660, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $('Normalize Request').first().json;\nconst events = $input.all().map((item) => item.json).filter((ev) => ev && (ev.start || ev.end));\nconst tzOffset = ctx.tz_offset || '+05:00';\nconst durationMs = (ctx.duration_minutes || 30) * 60000;\n\nconst busyIntervals = events\n  .filter((ev) => ev.status !== 'cancelled')\n  .map((ev) => {\n    const s = new Date(ev.start?.dateTime || `${ev.start?.date}T00:00:00${tzOffset}`);\n    const e = new Date(ev.end?.dateTime || `${ev.end?.date}T23:59:59${tzOffset}`);\n    return { start: s.getTime(), end: e.getTime() };\n  });\n\nconst overlaps = (startMs, endMs) =>\n  busyIntervals.some((b) => startMs < b.end && endMs > b.start);\n\nconst formatTimePk = (dateObj) =>\n  new Intl.DateTimeFormat('en-US', {\n    timeZone: 'Asia/Karachi',\n    hour: 'numeric',\n    minute: '2-digit',\n    hour12: true\n  }).format(dateObj);\n\nconst formatDatePk = (dateObj) =>\n  new Intl.DateTimeFormat('en-PK', {\n    timeZone: 'Asia/Karachi',\n    weekday: 'short',\n    day: 'numeric',\n    month: 'short'\n  }).format(dateObj);\n\nconst getKarachiYMD = (dateObj) =>\n  new Intl.DateTimeFormat('en-CA', {\n    timeZone: 'Asia/Karachi',\n    year: 'numeric',\n    month: '2-digit',\n    day: '2-digit'\n  }).format(dateObj);\n\n// Candidate slots in PKT (11:00 AM to 8:00 PM every 30 mins)\nconst candidateHours = [\n  [11, 0], [11, 30], [12, 0], [12, 30], [13, 0], [13, 30],\n  [14, 0], [14, 30], [15, 0], [15, 30], [16, 0], [16, 30],\n  [17, 0], [17, 30], [18, 0], [18, 30], [19, 0], [19, 30], [20, 0]\n];\n\nconst getSlotsForDay = (ymd) => {\n  const free = [];\n  for (const [hh, mm] of candidateHours) {\n    const hStr = String(hh).padStart(2, '0');\n    const mStr = String(mm).padStart(2, '0');\n    const slotStart = new Date(`${ymd}T${hStr}:${mStr}:00${tzOffset}`);\n    const slotEnd = new Date(slotStart.getTime() + durationMs);\n    if (!overlaps(slotStart.getTime(), slotEnd.getTime())) {\n      free.push({\n        start_iso: slotStart.toISOString(),\n        end_iso: slotEnd.toISOString(),\n        label: formatTimePk(slotStart)\n      });\n    }\n  }\n  return free;\n};\n\nconst reqStartMs = new Date(ctx.requested_start_iso).getTime();\nconst reqEndMs = new Date(ctx.requested_end_iso).getTime();\nconst requestedAvailable = !overlaps(reqStartMs, reqEndMs);\n\nconst baseDay = new Date(`${ctx.requested_date_karachi}T12:00:00${tzOffset}`);\nconst sameDayYMD = ctx.requested_date_karachi;\nconst sameDaySlots = getSlotsForDay(sameDayYMD);\n\nlet nextAvailableDay = null;\nlet nextAvailableSlots = [];\nfor (let offset = 1; offset <= 7; offset++) {\n  const d = new Date(baseDay.getTime() + offset * 24 * 60 * 60 * 1000);\n  const ymd = getKarachiYMD(d);\n  const slots = getSlotsForDay(ymd);\n  if (slots.length > 0) {\n    nextAvailableDay = formatDatePk(d);\n    nextAvailableSlots = slots.slice(0, 4).map((s) => s.label);\n    break;\n  }\n}\n\nreturn [{\n  json: {\n    ...ctx,\n    requested_available: requestedAvailable,\n    requested_date_label: formatDatePk(new Date(ctx.requested_start_iso)),\n    requested_time_label: formatTimePk(new Date(ctx.requested_start_iso)),\n    same_day_available_slots: sameDaySlots.slice(0, 4).map((s) => s.label),\n    next_available_day: nextAvailableDay,\n    next_available_slots: nextAvailableSlots\n  }\n}];"
+      },
+      "id": "11111111-1111-4111-8111-111111111104",
+      "name": "Evaluate Availability",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-book-action",
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "book_appointment",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "11111111-1111-4111-8111-111111111105",
+      "name": "Is Book Action?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1100, 300]
+    },
+    {
+      "parameters": {
+        "calendar": {
+          "__rl": true,
+          "value": "primary",
+          "mode": "list"
+        },
+        "start": "={{ $json.requested_start_iso }}",
+        "end": "={{ $json.requested_end_iso }}",
+        "additionalFields": {
+          "summary": "={{ 'Appointment: ' + $json.full_name + ' (' + $json.purpose + ')' }}",
+          "description": "={{ 'Booked via Voice AI Agent Sara\\nName: ' + $json.full_name + '\\nPurpose: ' + $json.purpose }}"
+        }
+      },
+      "id": "11111111-1111-4111-8111-111111111106",
+      "name": "Create Calendar Event",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.3,
+      "position": [1340, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $('Evaluate Availability').first().json;\nconst created = $input.first().json;\n\nreturn [{\n  json: {\n    status: 'booked',\n    message: `Appointment confirmed for ${ctx.full_name} on ${ctx.requested_date_label} at ${ctx.requested_time_label} for ${ctx.purpose}. Remind the user to arrive on time.`,\n    event_id: created.id || null,\n    full_name: ctx.full_name,\n    date: ctx.requested_date_label,\n    time: ctx.requested_time_label,\n    purpose: ctx.purpose\n  }\n}];"
+      },
+      "id": "11111111-1111-4111-8111-111111111107",
+      "name": "Format Booked Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1560, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $input.first().json;\n\nif (d.requested_available) {\n  return [{\n    json: {\n      status: 'slot_available',\n      message: `Sir Farzeen is available on ${d.requested_date_label} at ${d.requested_time_label}. Ask the user to confirm their full name (${d.full_name}), date (${d.requested_date_label}), time (${d.requested_time_label}), and purpose (${d.purpose}) before booking.`,\n      requested_date: d.requested_date_label,\n      requested_time: d.requested_time_label,\n      full_name: d.full_name,\n      purpose: d.purpose\n    }\n  }];\n}\n\nif (d.same_day_available_slots && d.same_day_available_slots.length > 0) {\n  return [{\n    json: {\n      status: 'same_day_alternatives',\n      message: `Sir Farzeen is not available at ${d.requested_time_label} on ${d.requested_date_label}. Other available slots on ${d.requested_date_label} are: ${d.same_day_available_slots.join(', ')}. Ask which slot they prefer, then confirm details before booking.`,\n      requested_date: d.requested_date_label,\n      requested_time: d.requested_time_label,\n      same_day_available_slots: d.same_day_available_slots\n    }\n  }];\n}\n\nreturn [{\n  json: {\n    status: 'next_day_alternatives',\n    message: `No slots are available on ${d.requested_date_label}. Next available day is ${d.next_available_day} with slots: ${d.next_available_slots.join(', ')}. Ask if that works, then confirm details before booking.`,\n    requested_date: d.requested_date_label,\n    next_available_day: d.next_available_day,\n    next_available_slots: d.next_available_slots\n  }\n}];"
+      },
+      "id": "11111111-1111-4111-8111-111111111108",
+      "name": "Format Availability Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 420]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      },
+      "id": "11111111-1111-4111-8111-111111111109",
+      "name": "Respond to ElevenLabs",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1800, 300]
+    }
+  ],
+  "connections": {
+    "ElevenLabs Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Request": {
+      "main": [
+        [
+          {
+            "node": "Get Busy Events",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Busy Events": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Availability",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Availability": {
+      "main": [
+        [
+          {
+            "node": "Is Book Action?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Book Action?": {
+      "main": [
+        [
+          {
+            "node": "Create Calendar Event",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Availability Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Calendar Event": {
+      "main": [
+        [
+          {
+            "node": "Format Booked Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Booked Response": {
+      "main": [
+        [
+          {
+            "node": "Respond to ElevenLabs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Availability Response": {
+      "main": [
+        [
+          {
+            "node": "Respond to ElevenLabs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
